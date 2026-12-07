@@ -5,6 +5,8 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -40,16 +42,7 @@ func testApp(t *testing.T) *httptest.Server {
 		TV:  tv.New("127.0.0.1", "", "tvctl", t.TempDir()+"/token"),
 		TG:  telegram.New(testToken, 42, log),
 		Log: log,
-		Find: func(_ context.Context, q string, _ int) (string, []youtube.Video, error) {
-			if q == "@nobody" {
-				return "", nil, youtube.ErrNoChannel
-			}
-			channel := ""
-			if q == "@wb" {
-				channel = "WB"
-			}
-			return channel, []youtube.Video{{ID: "aaaaaaaaaa1", Title: "Tom", Channel: "WB", Length: "3:00"}}, nil
-		},
+		YT:  &fakeYT{},
 	}
 	srv := httptest.NewServer(b.appHandler())
 	t.Cleanup(srv.Close)
@@ -116,13 +109,30 @@ func TestAppSigned(t *testing.T) {
 			t.Errorf("do %q = %d, want 400", data, code)
 		}
 	}
-	for _, body := range []string{``, `{}`, `{"q":"  "}`, `{"q":"` + strings.Repeat("a", 201) + `"}`} {
+	for _, body := range []string{``, `{}`, `{"q":"  "}`, `{"q":"` + strings.Repeat("a", 201) + `"}`,
+		`{"channel":"UC123"}`, `{"channel":"https://evil.example/x"}`, `{"q":"tom","more":"k"}`, `{"q":"tom","channel":"UCwbwbwbwbwbwbwbwbwbwbwb"}`} {
 		if code, _ := call(t, srv, "POST", "/api/search", me, body); code != http.StatusBadRequest {
 			t.Errorf("search %q = %d, want 400", body, code)
 		}
 	}
-	if code, body := call(t, srv, "POST", "/api/search", me, `{"q":"tom"}`); code != 200 || !strings.Contains(body, `"id":"aaaaaaaaaa1"`) || !strings.Contains(body, `"title":"Tom"`) {
+	code, body := call(t, srv, "POST", "/api/search", me, `{"q":"tom"}`)
+	if code != 200 || !strings.Contains(body, `"id":"aaaaaaaaaa1"`) || !strings.Contains(body, `"title":"Tom"`) || !strings.Contains(body, `"channelId":"UCwbwbwbwbwbwbwbwbwbwbwb"`) {
 		t.Errorf("search = %d %s", code, body)
+	}
+	// The next page: a short random key; YouTube's token never leaves the server.
+	var first struct{ More string }
+	_ = json.Unmarshal([]byte(body), &first)
+	if len(first.More) != 32 || strings.Contains(body, "TOKEN") {
+		t.Errorf("more = %q in %s", first.More, body)
+	}
+	if code, body := call(t, srv, "POST", "/api/search", me, `{"more":"`+first.More+`"}`); code != 200 || !strings.Contains(body, `"id":"bbbbbbbbbb2"`) || strings.Contains(body, `"more"`) {
+		t.Errorf("page 2 = %d %s", code, body)
+	}
+	if code, body := call(t, srv, "POST", "/api/search", me, `{"more":"`+first.More+`"}`); code != 200 || body != "{\"videos\":[]}\n" {
+		t.Errorf("a used key = %d %q, want no videos", code, body)
+	}
+	if code, body := call(t, srv, "POST", "/api/search", me, `{"channel":"UCwbwbwbwbwbwbwbwbwbwbwb"}`); code != 200 || !strings.Contains(body, `"title":"WB · newest"`) {
+		t.Errorf("channel by id = %d %s", code, body)
 	}
 	if code, body := call(t, srv, "POST", "/api/search", me, `{"q":"@wb"}`); code != 200 || !strings.Contains(body, `"title":"WB · newest"`) {
 		t.Errorf("channel = %d %s", code, body)
@@ -154,4 +164,26 @@ func TestCapVolume(t *testing.T) {
 			t.Errorf("capVolume(%d, %d) = %d, want %d", c.base, c.want, got, c.got)
 		}
 	}
+}
+
+// fakeYT: "@wb" and the WB channel's id are a channel; "@nobody" is none;
+// anything else is a search with one more page.
+type fakeYT struct{}
+
+func (fakeYT) Find(_ context.Context, q string) (youtube.Page, error) {
+	wb := youtube.Video{ID: "aaaaaaaaaa1", Title: "Tom", Channel: "WB", ChannelID: "UCwbwbwbwbwbwbwbwbwbwbwb", Length: "3:00"}
+	switch q {
+	case "@nobody":
+		return youtube.Page{}, youtube.ErrNoChannel
+	case "@wb", "https://www.youtube.com/channel/UCwbwbwbwbwbwbwbwbwbwbwb":
+		return youtube.Page{Channel: "WB", ChannelID: wb.ChannelID, Videos: []youtube.Video{wb}}, nil
+	}
+	return youtube.Page{Videos: []youtube.Video{wb}, Next: "search:TOKEN"}, nil
+}
+
+func (fakeYT) More(_ context.Context, p youtube.Page) (youtube.Page, error) {
+	if p.Next != "search:TOKEN" {
+		return youtube.Page{}, errors.New("no such page")
+	}
+	return youtube.Page{Videos: []youtube.Video{{ID: "bbbbbbbbbb2", Title: "Jerry", Length: "1:00"}}}, nil
 }

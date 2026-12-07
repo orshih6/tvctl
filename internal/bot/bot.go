@@ -33,10 +33,12 @@ type Bot struct {
 	MediaDir  string     // photos/videos waiting for the TV to fetch them
 	MediaPort int        // served on this port, on every interface
 	AppURL    string     // public HTTPS address of the Mini App; empty: no Mini App
-	// Find finds YouTube videos, on one channel for "@handle …"; nil:
-	// youtube.Find. Tests replace it.
-	Find func(ctx context.Context, query string, n int) (channel string, vs []youtube.Video, err error)
-	Log  *slog.Logger
+	// YT finds YouTube videos; nil: the youtube package. Tests replace it.
+	YT  VideoSource
+	Log *slog.Logger
+
+	pagesMu sync.Mutex
+	pages   map[string]page // the Mini App's "load more" pages, by a random key
 
 	volMu   sync.Mutex // one volume change at a time
 	volBase int        // the volume when the current burst of changes began
@@ -444,11 +446,28 @@ func isVideo(s string) bool {
 
 const searchResults = 6
 
-func (b *Bot) find(ctx context.Context, q string, n int) (string, []youtube.Video, error) {
-	if b.Find != nil {
-		return b.Find(ctx, q, n)
+// VideoSource finds YouTube videos a page at a time: youtube.Find and
+// youtube.More.
+type VideoSource interface {
+	Find(ctx context.Context, q string) (youtube.Page, error)
+	More(ctx context.Context, p youtube.Page) (youtube.Page, error)
+}
+
+type ytPackage struct{}
+
+func (ytPackage) Find(ctx context.Context, q string) (youtube.Page, error) {
+	return youtube.Find(ctx, q)
+}
+
+func (ytPackage) More(ctx context.Context, p youtube.Page) (youtube.Page, error) {
+	return youtube.More(ctx, p)
+}
+
+func (b *Bot) yt() VideoSource {
+	if b.YT != nil {
+		return b.YT
 	}
-	return youtube.Find(ctx, q, n)
+	return ytPackage{}
 }
 
 // heading names what a list of videos is: a search, or a channel's videos.
@@ -467,7 +486,11 @@ func (b *Bot) search(ctx context.Context, q string) (string, [][]telegram.Button
 	if q == "" {
 		return "Search for what? e.g. /yt lofi music", nil
 	}
-	channel, vs, err := b.find(ctx, q, searchResults)
+	p, err := b.yt().Find(ctx, q)
+	channel, vs := p.Channel, p.Videos
+	if len(vs) > searchResults {
+		vs = vs[:searchResults]
+	}
 	if errors.Is(err, youtube.ErrNoChannel) {
 		return "No YouTube channel “" + telegram.Esc(strings.Fields(q)[0]) + "”. Check the @handle, or send the channel's link.", nil
 	}

@@ -49,9 +49,9 @@ func TestIsSearch(t *testing.T) {
 }
 
 func TestSearchReply(t *testing.T) {
-	b := &Bot{Find: func(_ context.Context, q string, n int) (string, []youtube.Video, error) {
-		return "", []youtube.Video{{ID: "aaaaaaaaaa1", Title: "Tom & <Jerry>", Channel: "WB", Length: "3:00"}, {ID: "bbbbbbbbbb2", Title: "Live", Length: "LIVE"}}, nil
-	}}
+	b := &Bot{YT: findFunc(func(q string) (youtube.Page, error) {
+		return youtube.Page{Videos: []youtube.Video{{ID: "aaaaaaaaaa1", Title: "Tom & <Jerry>", Channel: "WB", Length: "3:00"}, {ID: "bbbbbbbbbb2", Title: "Live", Length: "LIVE"}}}, nil
+	})}
 	text, rows := b.Text(context.Background(), "yt tom and jerry")
 	if !strings.Contains(text, "Tom &amp; &lt;Jerry&gt;") || !strings.Contains(text, "WB · 3:00") {
 		t.Errorf("reply = %q", text)
@@ -66,13 +66,13 @@ func TestSearchReply(t *testing.T) {
 
 func TestChannelReply(t *testing.T) {
 	var asked []string
-	b := &Bot{Find: func(_ context.Context, q string, n int) (string, []youtube.Video, error) {
+	b := &Bot{YT: findFunc(func(q string) (youtube.Page, error) {
 		asked = append(asked, q)
 		if strings.HasPrefix(q, "@nobody") {
-			return "", nil, youtube.ErrNoChannel
+			return youtube.Page{}, youtube.ErrNoChannel
 		}
-		return "Wait What", []youtube.Video{{ID: "aaaaaaaaaa1", Title: "A ring", Channel: "Wait What", Length: "0:32"}}, nil
-	}}
+		return youtube.Page{Channel: "Wait What", Videos: []youtube.Video{{ID: "aaaaaaaaaa1", Title: "A ring", Channel: "Wait What", Length: "0:32"}}}, nil
+	})}
 	for in, head := range map[string]string{
 		"yt @waitwhat.yt7":                      "📺 <b>Wait What · newest</b>",
 		"@waitwhat.yt7":                         "📺 <b>Wait What · newest</b>",
@@ -87,4 +87,13 @@ func TestChannelReply(t *testing.T) {
 	if text, _ := b.Command(context.Background(), "yt", "@nobody"); !strings.Contains(text, "No YouTube channel") {
 		t.Errorf("unknown channel: %q", text)
 	}
+}
+
+// findFunc is a VideoSource with one page per search.
+type findFunc func(q string) (youtube.Page, error)
+
+func (f findFunc) Find(_ context.Context, q string) (youtube.Page, error) { return f(q) }
+
+func (findFunc) More(context.Context, youtube.Page) (youtube.Page, error) {
+	return youtube.Page{}, nil
 }

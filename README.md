@@ -11,8 +11,9 @@ as the TV, talk to your own Telegram bot, and the TV does it:
 - **search YouTube**: `/yt lofi music` lists results, tap one to play it; the Mini App has
   a search box with thumbnails. No API key: it asks YouTube the way the website does
 - **a channel's videos**: `/yt @mkbhd` (or send `@mkbhd` or the channel's link) lists its
-  newest uploads; `/yt @mkbhd iphone` searches inside that channel. The Mini App's search box
-  takes `@channel` too
+  newest uploads; `/yt @mkbhd iphone` searches inside that channel. In the Mini App, type
+  `@channel`, or tap a result's channel name to open its videos (with a way back); the list
+  loads more as you scroll
 - `/status` · `/vol 10` · `/mute` · `/open netflix` · `/close` (background apps) · `/on` · `/off` · `/stop`
 - **plain words**: "turn it down a bit", "put on lofi music", "close everything and open YouTube".
   Claude (`claude -p`, WebSearch only) turns it into the same actions as the buttons.

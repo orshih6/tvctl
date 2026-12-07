@@ -100,27 +100,43 @@ func (b *Bot) appHandler() http.Handler {
 		reply(w, b.appState(r.Context(), msg))
 	}))
 	mux.HandleFunc("POST /api/search", b.signed(func(w http.ResponseWriter, r *http.Request) {
+		// One of: q (words, "@handle …" or a channel link), channel (a
+		// channel's id, from a result's channel name) or more (the key of
+		// the next page, from the previous answer).
 		var in struct {
-			Q string `json:"q"`
+			Q       string `json:"q"`
+			Channel string `json:"channel"`
+			More    string `json:"more"`
 		}
-		if !body(w, r, &in) || strings.TrimSpace(in.Q) == "" || utf8.RuneCountInString(in.Q) > 200 {
+		if !body(w, r, &in) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		type video struct {
-			ID      string `json:"id"`
-			Title   string `json:"title"`
-			Channel string `json:"channel"`
-			Length  string `json:"length"`
+		q := strings.TrimSpace(in.Q)
+		var (
+			p, prev youtube.Page
+			err     error
+		)
+		switch {
+		case q != "" && in.Channel == "" && in.More == "" && utf8.RuneCountInString(q) <= 200:
+			p, err = b.yt().Find(r.Context(), q)
+		case q == "" && youtube.ChannelIDRe.MatchString(in.Channel) && in.More == "":
+			q = "https://www.youtube.com/channel/" + in.Channel
+			p, err = b.yt().Find(r.Context(), q)
+		case q == "" && in.Channel == "" && in.More != "":
+			var ok bool
+			if prev, ok = b.takePage(in.More); !ok {
+				reply(w, searchAnswer{Videos: []searchVideo{}}) // gone (an hour old, or used): nothing more
+				return
+			}
+			p, err = b.yt().More(r.Context(), prev)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			return
 		}
-		out := struct {
-			Title  string  `json:"title,omitempty"` // set for a channel's videos
-			Videos []video `json:"videos"`
-			Msg    string  `json:"msg,omitempty"`
-		}{Videos: []video{}}
-		channel, vs, err := b.find(r.Context(), strings.TrimSpace(in.Q), appSearchResults)
-		if channel != "" {
-			out.Title = heading(in.Q, channel)
+		out := searchAnswer{Videos: []searchVideo{}}
+		if p.Channel != "" && in.More == "" {
+			out.Title = heading(q, p.Channel)
 		}
 		if errors.Is(err, youtube.ErrNoChannel) {
 			out.Msg = "No such YouTube channel. Check the @handle."
@@ -128,16 +144,75 @@ func (b *Bot) appHandler() http.Handler {
 			b.Log.Warn("youtube search failed", "err", err)
 			out.Msg = "YouTube search didn't answer. Try again."
 		}
-		for _, v := range vs {
-			out.Videos = append(out.Videos, video{v.ID, v.Title, v.Channel, v.Length})
+		for _, v := range p.Videos {
+			out.Videos = append(out.Videos, searchVideo{v.ID, v.Title, v.Channel, v.ChannelID, v.Length})
+		}
+		switch {
+		case err == nil && p.Next != "" && len(p.Videos) > 0:
+			out.More = b.keepPage(p)
+		case err != nil && prev.Next != "":
+			out.More = b.keepPage(prev) // YouTube didn't answer: the same page can be asked again
 		}
 		reply(w, out)
 	}))
 	return mux
 }
 
-// appSearchResults: the page scrolls, so it shows more than a chat message.
-const appSearchResults = 12
+type searchVideo struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Channel   string `json:"channel"`
+	ChannelID string `json:"channelId,omitempty"` // tap the channel's name: its videos
+	Length    string `json:"length"`
+}
+
+type searchAnswer struct {
+	Title  string        `json:"title,omitempty"` // set for a channel's videos
+	Videos []searchVideo `json:"videos"`
+	More   string        `json:"more,omitempty"` // the key of the next page
+	Msg    string        `json:"msg,omitempty"`
+}
+
+// page is a next page the Mini App may ask for. YouTube's token for it is
+// long and stays here; the page only gets a random key.
+type page struct {
+	p  youtube.Page
+	at time.Time
+}
+
+const (
+	pageTTL   = time.Hour
+	pagesKept = 200
+)
+
+func (b *Bot) keepPage(p youtube.Page) string {
+	b.pagesMu.Lock()
+	defer b.pagesMu.Unlock()
+	if b.pages == nil {
+		b.pages = map[string]page{}
+	}
+	for k, e := range b.pages {
+		if time.Since(e.at) > pageTTL || len(b.pages) >= pagesKept {
+			delete(b.pages, k)
+		}
+	}
+	p.Videos = nil // only the token and the channel are needed
+	k := randomName()
+	b.pages[k] = page{p, time.Now()}
+	return k
+}
+
+// takePage hands out a kept page once.
+func (b *Bot) takePage(k string) (youtube.Page, bool) {
+	b.pagesMu.Lock()
+	defer b.pagesMu.Unlock()
+	e, ok := b.pages[k]
+	delete(b.pages, k)
+	if !ok || time.Since(e.at) > pageTTL {
+		return youtube.Page{}, false
+	}
+	return e.p, true
+}
 
 var videoID = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
 

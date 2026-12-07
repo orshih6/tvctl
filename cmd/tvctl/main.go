@@ -123,12 +123,12 @@ func main() {
 		if arg == "" {
 			fail(fmt.Errorf("search for what? e.g. tvctl search lofi music, or tvctl search @channel"))
 		}
-		channel, vs, err := youtube.Find(ctx, arg, 10)
+		p, err := youtube.Find(ctx, arg)
 		check(err)
-		if channel != "" {
-			fmt.Println(channel)
+		if p.Channel != "" {
+			fmt.Println(p.Channel)
 		}
-		for _, v := range vs {
+		for _, v := range p.Videos {
 			fmt.Printf("%s  %-8s  %s — %s\n", v.ID, v.Length, v.Title, v.Channel)
 		}
 	case "on":

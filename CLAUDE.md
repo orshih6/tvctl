@@ -19,7 +19,9 @@ Invariants:
   four calls (state, volume, a button action, YouTube search), on its own port: never add
   media, files or an unsigned call to it, and it can do only what the bot's buttons do. It
   plays a search result by its 11-character id only, and the page's one outside image
-  source is `i.ytimg.com` (thumbnails).
+  source is `i.ytimg.com` (thumbnails). The search call takes words, a channel id
+  (`UC` + 22, from a result's channel name) or a next-page key: YouTube's page tokens
+  (kilobytes, opaque) stay in the bot, the page only gets a random single-use key, an hour.
 - **YouTube search (`internal/youtube`) uses the website's own calls** (search, and for
   `@channel`: resolve_url + browse of the Videos or channel-search tab): no API key and no
   account. It only returns ids and titles; never add downloading or a login to it. A

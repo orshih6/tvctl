@@ -12,55 +12,85 @@ import (
 const answer = `{"contents":{"twoColumnSearchResultsRenderer":{"primaryContents":{"sectionListRenderer":{"contents":[
 {"itemSectionRenderer":{"contents":[
  {"adSlotRenderer":{}},
- {"videoRenderer":{"videoId":"aaaaaaaaaa1","title":{"runs":[{"text":"First "},{"text":"video"}]},"ownerText":{"runs":[{"text":"Chan A"}]},"lengthText":{"simpleText":"12:34"}}},
- {"videoRenderer":{"videoId":"bbbbbbbbbb2","title":{"runs":[{"text":"A live one"}]},"ownerText":{"runs":[{"text":"Chan B"}]}}},
+ {"videoRenderer":{"videoId":"aaaaaaaaaa1","title":{"runs":[{"text":"First "},{"text":"video"}]},"ownerText":{"runs":[{"text":"Chan A","navigationEndpoint":{"browseEndpoint":{"browseId":"UCaaaaaaaaaaaaaaaaaaaaaa"}}}]},"lengthText":{"simpleText":"12:34"}}},
+ {"videoRenderer":{"videoId":"bbbbbbbbbb2","title":{"runs":[{"text":"A live one"}]},"ownerText":{"runs":[{"text":"Chan B","navigationEndpoint":{"browseEndpoint":{"browseId":"not a channel"}}}]}}},
  {"videoRenderer":{"videoId":"aaaaaaaaaa1","title":{"runs":[{"text":"Duplicate"}]}}},
  {"videoRenderer":{"videoId":"bad id","title":{"runs":[{"text":"Bad"}]}}},
  {"videoRenderer":{"videoId":"cccccccccc3","title":{"simpleText":"Third"},"lengthText":{"simpleText":"1:00:00"}}}
-]}}]}}}}}`
+]}},
+{"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"SEARCH-PAGE-2"}}}}
+]}}}}}`
 
-func TestSearch(t *testing.T) {
-	var got string
+// The next page of a search: appended items, and no further page.
+const answer2 = `{"onResponseReceivedCommands":[{"appendContinuationItemsAction":{"continuationItems":[
+{"itemSectionRenderer":{"contents":[
+ {"videoRenderer":{"videoId":"dddddddddd4","title":{"simpleText":"Fourth"},"ownerText":{"runs":[{"text":"Chan D"}]},"lengthText":{"simpleText":"4:00"}}}
+]}}]}}]}`
+
+// fake answers InnerTube calls by path and keeps each request's body.
+func fake(t *testing.T, answer func(path, body string) (int, string)) *[]string {
+	var calls []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b := make([]byte, 1024)
+		b := make([]byte, 4096)
 		n, _ := r.Body.Read(b)
-		got = string(b[:n])
-		_, _ = w.Write([]byte(answer))
+		calls = append(calls, r.URL.Path+" "+string(b[:n]))
+		code, out := answer(r.URL.Path, string(b[:n]))
+		w.WriteHeader(code)
+		_, _ = w.Write([]byte(out))
 	}))
-	defer srv.Close()
 	old := Base
 	Base = srv.URL + "/"
-	defer func() { Base = old }()
+	t.Cleanup(func() { Base = old; srv.Close() })
+	return &calls
+}
 
-	vs, err := Search(context.Background(), `lofi "music"`, 5)
+func TestSearch(t *testing.T) {
+	calls := fake(t, func(path, body string) (int, string) {
+		if strings.Contains(body, `"continuation":"SEARCH-PAGE-2"`) {
+			return 200, answer2
+		}
+		return 200, answer
+	})
+	p, err := Search(context.Background(), `lofi "music"`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []Video{
-		{"aaaaaaaaaa1", "First video", "Chan A", "12:34"},
-		{"bbbbbbbbbb2", "A live one", "Chan B", "LIVE"},
-		{"cccccccccc3", "Third", "", "1:00:00"},
+		{ID: "aaaaaaaaaa1", Title: "First video", Channel: "Chan A", ChannelID: "UCaaaaaaaaaaaaaaaaaaaaaa", Length: "12:34"},
+		{ID: "bbbbbbbbbb2", Title: "A live one", Channel: "Chan B", Length: "LIVE"},
+		{ID: "cccccccccc3", Title: "Third", Length: "1:00:00"},
 	}
-	if len(vs) != len(want) {
-		t.Fatalf("got %d videos: %+v", len(vs), vs)
+	if len(p.Videos) != len(want) || p.Channel != "" {
+		t.Fatalf("got %+v", p)
 	}
 	for i := range want {
-		if vs[i] != want[i] {
-			t.Errorf("video %d = %+v, want %+v", i, vs[i], want[i])
+		if p.Videos[i] != want[i] {
+			t.Errorf("video %d = %+v, want %+v", i, p.Videos[i], want[i])
 		}
 	}
-	if want := `"query":"lofi \"music\""`; !contains(got, want) {
-		t.Errorf("request %s lacks %s", got, want)
+	if want := `"query":"lofi \"music\""`; !strings.Contains((*calls)[0], want) {
+		t.Errorf("request %s lacks %s", (*calls)[0], want)
 	}
-	if vs, _ := Search(context.Background(), "x", 2); len(vs) != 2 {
-		t.Errorf("limit 2 gave %d", len(vs))
+	if p.Next != "search:SEARCH-PAGE-2" {
+		t.Errorf("next = %q", p.Next)
+	}
+
+	p, err = More(context.Background(), p)
+	if err != nil || len(p.Videos) != 1 || p.Videos[0].Title != "Fourth" || p.Next != "" {
+		t.Errorf("page 2 = %+v %v", p, err)
+	}
+	if !strings.HasSuffix(strings.Fields((*calls)[1])[0], "/search") {
+		t.Errorf("page 2 asked %s", (*calls)[1])
+	}
+	if _, err := More(context.Background(), p); err == nil {
+		t.Error("More past the last page should fail")
 	}
 }
 
 const resolved = `{"endpoint":{"browseEndpoint":{"browseId":"UCxxxxxxxxxxxxxxxxxxxxxx"}}}`
 
 // A channel's Videos tab: lockups, the channel name only in the metadata.
-const videosTab = `{"metadata":{"channelMetadataRenderer":{"title":"Chan A"}},
+const videosTab = `{"metadata":{"channelMetadataRenderer":{"title":" Chan A "}},
 "contents":{"twoColumnBrowseResultsRenderer":{"tabs":[
  {"tabRenderer":{"title":"Home"}},
  {"tabRenderer":{"title":"Videos","selected":true,"content":{"richGridRenderer":{"contents":[
@@ -71,48 +101,56 @@ const videosTab = `{"metadata":{"channelMetadataRenderer":{"title":"Chan A"}},
    "metadata":{"lockupMetadataViewModel":{"title":{"content":"A playlist"}}}}}}},
   {"richItemRenderer":{"content":{"lockupViewModel":{"contentId":"bbbbbbbbbb2","contentType":"LOCKUP_CONTENT_TYPE_VIDEO",
    "metadata":{"lockupMetadataViewModel":{"title":{"content":"Streaming now"}}}}}}},
-  {"continuationItemRenderer":{}}
+  {"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"VIDEOS-PAGE-2"}}}}
  ]}}}}
 ]}}}`
 
-func TestChannel(t *testing.T) {
-	var calls []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b := make([]byte, 2048)
-		n, _ := r.Body.Read(b)
-		calls = append(calls, r.URL.Path+" "+string(b[:n]))
-		switch {
-		case strings.Contains(string(b[:n]), "@nobody"):
-			w.WriteHeader(http.StatusNotFound)
-		case strings.HasSuffix(r.URL.Path, "/navigation/resolve_url"):
-			_, _ = w.Write([]byte(resolved))
-		case strings.Contains(string(b[:n]), `"query"`):
-			_, _ = w.Write([]byte(`{"metadata":{"channelMetadataRenderer":{"title":"Chan A"}},` + answer[1:]))
-		default:
-			_, _ = w.Write([]byte(videosTab))
-		}
-	}))
-	defer srv.Close()
-	old := Base
-	Base = srv.URL + "/"
-	defer func() { Base = old }()
+const videosTab2 = `{"onResponseReceivedActions":[{"appendContinuationItemsAction":{"continuationItems":[
+  {"richItemRenderer":{"content":{"lockupViewModel":{"contentId":"cccccccccc3","contentType":"LOCKUP_CONTENT_TYPE_VIDEO",
+   "metadata":{"lockupMetadataViewModel":{"title":{"content":"Older"}}}}}}},
+  {"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"VIDEOS-PAGE-3"}}}}
+]}}]}`
 
-	name, vs, err := Channel(context.Background(), "https://www.youtube.com/@chana", "", 5)
+func TestChannel(t *testing.T) {
+	calls := fake(t, func(path, body string) (int, string) {
+		switch {
+		case strings.Contains(body, "@nobody"):
+			return http.StatusNotFound, "{}"
+		case strings.HasSuffix(path, "/navigation/resolve_url"):
+			return 200, resolved
+		case strings.Contains(body, "VIDEOS-PAGE-2"):
+			return 200, videosTab2
+		case strings.Contains(body, `"query"`):
+			return 200, `{"metadata":{"channelMetadataRenderer":{"title":"Chan A"}},` + answer[1:]
+		}
+		return 200, videosTab
+	})
+
+	p, err := Find(context.Background(), "https://www.youtube.com/@chana/videos")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Video{{"aaaaaaaaaa1", "Newest", "Chan A", "15:17"}, {"bbbbbbbbbb2", "Streaming now", "Chan A", "LIVE"}}
-	if name != "Chan A" || len(vs) != 2 || vs[0] != want[0] || vs[1] != want[1] {
-		t.Errorf("got %q %+v", name, vs)
+	id := "UCxxxxxxxxxxxxxxxxxxxxxx"
+	want := []Video{{"aaaaaaaaaa1", "Newest", "Chan A", id, "15:17"}, {"bbbbbbbbbb2", "Streaming now", "Chan A", id, "LIVE"}}
+	if p.Channel != "Chan A" || p.ChannelID != id || len(p.Videos) != 2 || p.Videos[0] != want[0] || p.Videos[1] != want[1] || p.Next != "browse:VIDEOS-PAGE-2" {
+		t.Errorf("got %+v", p)
 	}
-	if len(calls) != 2 || !strings.Contains(calls[0], `"url":"https://www.youtube.com/@chana"`) || !strings.Contains(calls[1], `"browseId":"UCxxxxxxxxxxxxxxxxxxxxxx"`) {
-		t.Errorf("calls = %q", calls)
+	if len(*calls) != 2 || !strings.Contains((*calls)[0], `"url":"https://www.youtube.com/@chana"`) || !strings.Contains((*calls)[1], `"browseId":"`+id+`"`) {
+		t.Errorf("calls = %q", *calls)
 	}
 
-	if _, vs, err := Channel(context.Background(), "https://www.youtube.com/@chana", "first", 5); err != nil || len(vs) != 3 || vs[0].Title != "First video" {
-		t.Errorf("channel search: %+v %v", vs, err)
+	p, err = More(context.Background(), p)
+	if err != nil || len(p.Videos) != 1 || p.Videos[0] != (Video{"cccccccccc3", "Older", "Chan A", id, "LIVE"}) || p.Next != "browse:VIDEOS-PAGE-3" || p.Channel != "Chan A" {
+		t.Errorf("page 2 = %+v %v", p, err)
 	}
-	if _, _, err := Channel(context.Background(), "https://www.youtube.com/@nobody", "", 5); !errors.Is(err, ErrNoChannel) {
+	if !strings.HasSuffix(strings.Fields((*calls)[2])[0], "/browse") {
+		t.Errorf("page 2 asked %s", (*calls)[2])
+	}
+
+	if p, err := Find(context.Background(), "@chana first"); err != nil || len(p.Videos) != 3 || p.Videos[0].Title != "First video" || p.Channel != "Chan A" {
+		t.Errorf("channel search: %+v %v", p, err)
+	}
+	if _, err := Find(context.Background(), "@nobody"); !errors.Is(err, ErrNoChannel) {
 		t.Errorf("unknown channel: %v", err)
 	}
 }
@@ -138,13 +176,4 @@ func TestChannelRef(t *testing.T) {
 			t.Errorf("ChannelRef(%q) = %q, want %q", in, got, want)
 		}
 	}
-}
-
-func contains(s, sub string) bool {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return true
-		}
-	}
-	return false
 }
