@@ -1,2 +1,6 @@
 github.com/coder/websocket v1.8.15 h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNUA=
 github.com/coder/websocket v1.8.15/go.mod h1:NX3SzP+inril6yawo5CQXx8+fk145lPDC6pumgx0mVg=
+github.com/orshih6/claude-agent-sdk-go v0.3.2 h1:u8D7IpkZPcORlGveiR+H2JqYiaYMFGjHNl6gNTyBhWc=
+github.com/orshih6/claude-agent-sdk-go v0.3.2/go.mod h1:z05hyR+az1mD7Cx/M3tCqFVBgju8roOKO6U1oNAjQqE=
+golang.org/x/text v0.28.0 h1:rhazDwis8INMIwQ4tpjLDzUhx6RlXqZNPEM0huQojng=
+golang.org/x/text v0.28.0/go.mod h1:U8nCwOR8jO/marOQ0QbDiOngZVEBB7MAiitBuMjXiNU=
