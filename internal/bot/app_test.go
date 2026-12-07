@@ -40,8 +40,15 @@ func testApp(t *testing.T) *httptest.Server {
 		TV:  tv.New("127.0.0.1", "", "tvctl", t.TempDir()+"/token"),
 		TG:  telegram.New(testToken, 42, log),
 		Log: log,
-		Search: func(context.Context, string, int) ([]youtube.Video, error) {
-			return []youtube.Video{{ID: "aaaaaaaaaa1", Title: "Tom", Channel: "WB", Length: "3:00"}}, nil
+		Find: func(_ context.Context, q string, _ int) (string, []youtube.Video, error) {
+			if q == "@nobody" {
+				return "", nil, youtube.ErrNoChannel
+			}
+			channel := ""
+			if q == "@wb" {
+				channel = "WB"
+			}
+			return channel, []youtube.Video{{ID: "aaaaaaaaaa1", Title: "Tom", Channel: "WB", Length: "3:00"}}, nil
 		},
 	}
 	srv := httptest.NewServer(b.appHandler())
@@ -116,6 +123,12 @@ func TestAppSigned(t *testing.T) {
 	}
 	if code, body := call(t, srv, "POST", "/api/search", me, `{"q":"tom"}`); code != 200 || !strings.Contains(body, `"id":"aaaaaaaaaa1"`) || !strings.Contains(body, `"title":"Tom"`) {
 		t.Errorf("search = %d %s", code, body)
+	}
+	if code, body := call(t, srv, "POST", "/api/search", me, `{"q":"@wb"}`); code != 200 || !strings.Contains(body, `"title":"WB · newest"`) {
+		t.Errorf("channel = %d %s", code, body)
+	}
+	if code, body := call(t, srv, "POST", "/api/search", me, `{"q":"@nobody"}`); code != 200 || !strings.Contains(body, `"msg":"No such YouTube channel`) {
+		t.Errorf("unknown channel = %d %s", code, body)
 	}
 	// Only the page and the four calls exist; media is never served here.
 	for _, path := range []string{"/m/x", "/api/", "/app.html", "/api/state/"} {

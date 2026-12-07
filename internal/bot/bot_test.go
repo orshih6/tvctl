@@ -49,8 +49,8 @@ func TestIsSearch(t *testing.T) {
 }
 
 func TestSearchReply(t *testing.T) {
-	b := &Bot{Search: func(_ context.Context, q string, n int) ([]youtube.Video, error) {
-		return []youtube.Video{{ID: "aaaaaaaaaa1", Title: "Tom & <Jerry>", Channel: "WB", Length: "3:00"}, {ID: "bbbbbbbbbb2", Title: "Live", Length: "LIVE"}}, nil
+	b := &Bot{Find: func(_ context.Context, q string, n int) (string, []youtube.Video, error) {
+		return "", []youtube.Video{{ID: "aaaaaaaaaa1", Title: "Tom & <Jerry>", Channel: "WB", Length: "3:00"}, {ID: "bbbbbbbbbb2", Title: "Live", Length: "LIVE"}}, nil
 	}}
 	text, rows := b.Text(context.Background(), "yt tom and jerry")
 	if !strings.Contains(text, "Tom &amp; &lt;Jerry&gt;") || !strings.Contains(text, "WB · 3:00") {
@@ -61,5 +61,30 @@ func TestSearchReply(t *testing.T) {
 	}
 	if !appAction("y:aaaaaaaaaa1") || appAction("y:https://youtu.be/aaaaaaaaaa1") || appAction("y:short") {
 		t.Error("the Mini App plays a search result by id, nothing else")
+	}
+}
+
+func TestChannelReply(t *testing.T) {
+	var asked []string
+	b := &Bot{Find: func(_ context.Context, q string, n int) (string, []youtube.Video, error) {
+		asked = append(asked, q)
+		if strings.HasPrefix(q, "@nobody") {
+			return "", nil, youtube.ErrNoChannel
+		}
+		return "Wait What", []youtube.Video{{ID: "aaaaaaaaaa1", Title: "A ring", Channel: "Wait What", Length: "0:32"}}, nil
+	}}
+	for in, head := range map[string]string{
+		"yt @waitwhat.yt7":                      "📺 <b>Wait What · newest</b>",
+		"@waitwhat.yt7":                         "📺 <b>Wait What · newest</b>",
+		"https://www.youtube.com/@waitwhat.yt7": "📺 <b>Wait What · newest</b>",
+		"yt @waitwhat.yt7 ring":                 "📺 <b>ring · Wait What</b>",
+	} {
+		text, rows := b.Text(context.Background(), in)
+		if !strings.HasPrefix(text, head) || strings.Contains(text, "Wait What · 0:32") || len(rows) != 1 || rows[0][0].Data != "y:aaaaaaaaaa1" {
+			t.Errorf("%q: %q %+v", in, text, rows)
+		}
+	}
+	if text, _ := b.Command(context.Background(), "yt", "@nobody"); !strings.Contains(text, "No YouTube channel") {
+		t.Errorf("unknown channel: %q", text)
 	}
 }

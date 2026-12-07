@@ -20,8 +20,11 @@ Invariants:
   media, files or an unsigned call to it, and it can do only what the bot's buttons do. It
   plays a search result by its 11-character id only, and the page's one outside image
   source is `i.ytimg.com` (thumbnails).
-- **YouTube search (`internal/youtube`) uses the website's own search call**: no API key
-  and no account. It only returns ids and titles; never add downloading or a login to it.
+- **YouTube search (`internal/youtube`) uses the website's own calls** (search, and for
+  `@channel`: resolve_url + browse of the Videos or channel-search tab): no API key and no
+  account. It only returns ids and titles; never add downloading or a login to it. A
+  channel's Videos tab answers with `lockupViewModel` entries, search with `videoRenderer`;
+  `collect` reads both.
 - Claude gets **WebSearch only** (to find a YouTube video id) and never invents an id;
   everything it does goes through the same small action set as the buttons.
 - The TV quirks are load-bearing, each with a comment in `internal/tv`: DIAL needs the

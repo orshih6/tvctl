@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/orshih6/tvctl/internal/youtube"
 )
 
 // The Mini App: a remote with a real volume slider and a YouTube search,
@@ -112,11 +114,17 @@ func (b *Bot) appHandler() http.Handler {
 			Length  string `json:"length"`
 		}
 		out := struct {
+			Title  string  `json:"title,omitempty"` // set for a channel's videos
 			Videos []video `json:"videos"`
 			Msg    string  `json:"msg,omitempty"`
 		}{Videos: []video{}}
-		vs, err := b.find(r.Context(), strings.TrimSpace(in.Q), appSearchResults)
-		if err != nil {
+		channel, vs, err := b.find(r.Context(), strings.TrimSpace(in.Q), appSearchResults)
+		if channel != "" {
+			out.Title = heading(in.Q, channel)
+		}
+		if errors.Is(err, youtube.ErrNoChannel) {
+			out.Msg = "No such YouTube channel. Check the @handle."
+		} else if err != nil {
 			b.Log.Warn("youtube search failed", "err", err)
 			out.Msg = "YouTube search didn't answer. Try again."
 		}

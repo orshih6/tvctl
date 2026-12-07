@@ -33,9 +33,10 @@ type Bot struct {
 	MediaDir  string     // photos/videos waiting for the TV to fetch them
 	MediaPort int        // served on this port, on every interface
 	AppURL    string     // public HTTPS address of the Mini App; empty: no Mini App
-	// Search finds YouTube videos; nil: youtube.Search. Tests replace it.
-	Search func(ctx context.Context, query string, n int) ([]youtube.Video, error)
-	Log    *slog.Logger
+	// Find finds YouTube videos, on one channel for "@handle …"; nil:
+	// youtube.Find. Tests replace it.
+	Find func(ctx context.Context, query string, n int) (channel string, vs []youtube.Video, err error)
+	Log  *slog.Logger
 
 	volMu   sync.Mutex // one volume change at a time
 	volBase int        // the volume when the current burst of changes began
@@ -118,7 +119,7 @@ var Commands = []telegram.Command{
 	{Name: "mute", Help: "mute or unmute"},
 	{Name: "open", Help: "open an app: /open youtube"},
 	{Name: "close", Help: "close background apps (/close all: every app)"},
-	{Name: "yt", Help: "search YouTube: /yt lofi music (or a link to play it)"},
+	{Name: "yt", Help: "search YouTube: /yt lofi music, /yt @channel (or a link to play it)"},
 	{Name: "stop", Help: "stop a photo or video sent from here"},
 	{Name: "help", Help: "what this bot can do"},
 }
@@ -129,6 +130,7 @@ const help = `<b>TV remote</b> for the Samsung TV.
 • Send a <b>photo or video</b> — it appears on the TV
 • Send a <b>YouTube link</b> — it plays on the TV
 • /yt lofi music — <b>search YouTube</b>, tap a result to play it
+• /yt @mkbhd — a <b>channel's</b> newest videos; /yt @mkbhd iphone — search that channel (a channel link works too)
 • /vol 10 · /mute · /open netflix · /close · /on · /off · /status
 • Or just say it: <i>"turn it down a bit"</i>, <i>"put on lofi music"</i>, <i>"close everything and open YouTube"</i>
 
@@ -212,6 +214,9 @@ func (b *Bot) quick(ctx context.Context, name, args string) (string, bool) {
 func (b *Bot) Text(ctx context.Context, text string) (string, [][]telegram.Button) {
 	if id, ok := tv.YouTubeID(text); ok && strings.Contains(strings.ToLower(text), "you") {
 		return b.youtube(ctx, id), nil
+	}
+	if _, ok := youtube.ChannelRef(text); ok {
+		return b.search(ctx, strings.TrimSpace(text)) // "@handle" or a channel link: its newest videos
 	}
 	name, args, _ := strings.Cut(strings.TrimSpace(text), " ")
 	if isSearch(strings.ToLower(name), strings.TrimSpace(args)) {
@@ -439,11 +444,22 @@ func isVideo(s string) bool {
 
 const searchResults = 6
 
-func (b *Bot) find(ctx context.Context, q string, n int) ([]youtube.Video, error) {
-	if b.Search != nil {
-		return b.Search(ctx, q, n)
+func (b *Bot) find(ctx context.Context, q string, n int) (string, []youtube.Video, error) {
+	if b.Find != nil {
+		return b.Find(ctx, q, n)
 	}
-	return youtube.Search(ctx, q, n)
+	return youtube.Find(ctx, q, n)
+}
+
+// heading names what a list of videos is: a search, or a channel's videos.
+func heading(q, channel string) string {
+	if channel == "" {
+		return q
+	}
+	if _, words, _ := strings.Cut(strings.TrimSpace(q), " "); strings.TrimSpace(words) != "" {
+		return strings.TrimSpace(words) + " · " + channel
+	}
+	return channel + " · newest"
 }
 
 // search lists YouTube videos for q, one button each; a tap plays it.
@@ -451,7 +467,10 @@ func (b *Bot) search(ctx context.Context, q string) (string, [][]telegram.Button
 	if q == "" {
 		return "Search for what? e.g. /yt lofi music", nil
 	}
-	vs, err := b.find(ctx, q, searchResults)
+	channel, vs, err := b.find(ctx, q, searchResults)
+	if errors.Is(err, youtube.ErrNoChannel) {
+		return "No YouTube channel “" + telegram.Esc(strings.Fields(q)[0]) + "”. Check the @handle, or send the channel's link.", nil
+	}
 	if err != nil {
 		b.Log.Warn("youtube search failed", "err", err)
 		return "⚠️ YouTube search didn't answer. Try again, or send a link.", nil
@@ -461,9 +480,17 @@ func (b *Bot) search(ctx context.Context, q string) (string, [][]telegram.Button
 	}
 	var s strings.Builder
 	var rows [][]telegram.Button
-	fmt.Fprintf(&s, "🔎 <b>%s</b> — tap one to play it on the TV\n", telegram.Esc(q))
+	icon := "🔎"
+	if channel != "" {
+		icon = "📺"
+	}
+	fmt.Fprintf(&s, "%s <b>%s</b> — tap one to play it on the TV\n", icon, telegram.Esc(heading(q, channel)))
 	for i, v := range vs {
-		fmt.Fprintf(&s, "\n%d. %s\n    <i>%s</i>", i+1, telegram.Esc(v.Title), telegram.Esc(strings.Trim(v.Channel+" · "+v.Length, " ·")))
+		about := v.Channel + " · " + v.Length
+		if channel != "" {
+			about = v.Length // every one is the channel's
+		}
+		fmt.Fprintf(&s, "\n%d. %s\n    <i>%s</i>", i+1, telegram.Esc(v.Title), telegram.Esc(strings.Trim(about, " ·")))
 		rows = append(rows, []telegram.Button{{Text: fmt.Sprintf("%d. %s", i+1, telegram.Clip(v.Title, 44)), Data: "y:" + v.ID}})
 	}
 	return s.String(), rows

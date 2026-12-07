@@ -135,7 +135,7 @@ header .grow { flex: 1; min-width: 0; }
 
   <section class="card" id="yt">
     <form id="q-form" action="#" role="search">
-      <input id="q" type="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="200" placeholder="Search YouTube" aria-label="Search YouTube">
+      <input id="q" type="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="200" placeholder="Search YouTube or @channel" aria-label="Search YouTube, or type @channel for its videos">
       <button type="button" id="q-x" aria-label="Clear the search"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       <button type="submit" id="q-go" aria-label="Search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></button>
     </form>
@@ -316,8 +316,9 @@ header .grow { flex: 1; min-width: 0; }
   function el(tag, cls, text) {
     var e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e;
   }
-  function show(videos) {
+  function show(videos, title) {
     results.textContent = ''; results.scrollTop = 0;
+    if (title) results.appendChild(el('div', 'note', title));
     videos.forEach(function (v) {
       if (!/^[A-Za-z0-9_-]{11}$/.test(v.id)) return;
       var b = el('button', 'vid'); b.type = 'button';
@@ -355,7 +356,7 @@ header .grow { flex: 1; min-width: 0; }
       if (mine !== searchN) return; // a newer search is on its way
       if (s.msg) return note(s.msg);
       if (!s.videos || !s.videos.length) return note('Nothing found.');
-      show(s.videos);
+      show(s.videos, s.title);
     }).catch(function (e) {
       if (mine === searchN && e.message !== 'expired') note('No connection. Try again.');
     });

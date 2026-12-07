@@ -34,6 +34,7 @@ const usage = `tvctl — the Samsung TV at home, from Telegram or a terminal
   tvctl close [all]      close background apps (all: every app)
   tvctl yt <link|id>     play a YouTube video on the TV
   tvctl search <words>   search YouTube; prints ids for "tvctl yt"
+  tvctl search @channel [words]   a channel's newest videos, or its own search
   tvctl on | off         wake / standby
 
 Environment: TV_HOST (the TV's address on your network, required), TV_MAC
@@ -120,10 +121,13 @@ func main() {
 		check(t.PlayYouTube(ctx, id))
 	case "search":
 		if arg == "" {
-			fail(fmt.Errorf("search for what? e.g. tvctl search lofi music"))
+			fail(fmt.Errorf("search for what? e.g. tvctl search lofi music, or tvctl search @channel"))
 		}
-		vs, err := youtube.Search(ctx, arg, 10)
+		channel, vs, err := youtube.Find(ctx, arg, 10)
 		check(err)
+		if channel != "" {
+			fmt.Println(channel)
+		}
 		for _, v := range vs {
 			fmt.Printf("%s  %-8s  %s — %s\n", v.ID, v.Length, v.Title, v.Channel)
 		}
